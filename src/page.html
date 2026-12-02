@@ -1,0 +1,274 @@
+<title>Panda Ball Finder</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+/* Layout: one column, camera view on top, status readout and controls underneath. */
+:root{
+  --bg:#f3f6f6; --panel:#ffffff; --fg:#14201f; --muted:#5b6b69; --line:#d6e0df;
+  --accent:#0f9d8a; --accent-fg:#ffffff; --ring:#ff3b5c; --view:#0c1514;
+  --font-display:"Space Grotesk",system-ui,sans-serif; --font-body:"Inter",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0d1514; --panel:#152120; --fg:#e6f1ef; --muted:#93a8a5; --line:#233634;
+  --accent:#2fd0b8; --accent-fg:#06201c; --ring:#ff5d7a; --view:#050b0a; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0d1514; --panel:#152120; --fg:#e6f1ef; --muted:#93a8a5; --line:#233634;
+  --accent:#2fd0b8; --accent-fg:#06201c; --ring:#ff5d7a; --view:#050b0a; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 var(--font-body);
+  padding-block:16px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+h1{font:700 1.5rem/1.15 var(--font-display);margin:0;text-wrap:balance}
+.sub{color:var(--muted);margin:2px 0 0}
+.stage{position:relative;background:var(--view);border-radius:10px;overflow:hidden;aspect-ratio:3/4;display:grid;place-items:center}
+canvas#view{width:100%;height:100%;display:block;touch-action:manipulation}
+.empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:#9fb5b2;gap:6px;align-content:center}
+.empty b{font:500 1.05rem var(--font-display);color:#d8e8e5}
+.readout{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:grid;gap:4px;min-width:0}
+.state{font:700 1.25rem/1.2 var(--font-display)}
+.state.on{color:var(--accent)}
+.meta{color:var(--muted);font-variant-numeric:tabular-nums;font-size:.9rem}
+.row{display:flex;flex-wrap:wrap;gap:10px}
+button,label.btn{font:600 .95rem var(--font-body);min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);
+  background:var(--panel);color:var(--fg);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+button.primary,label.primary{background:var(--accent);color:var(--accent-fg);border-color:transparent}
+button:focus-visible,label.btn:focus-within{outline:3px solid var(--accent);outline-offset:2px}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.hint{color:var(--muted);font-size:.88rem;margin:0}
+.swatch{display:inline-block;width:.8em;height:.8em;border-radius:50%;background:var(--accent);margin-right:.4em;vertical-align:-1px}
+</style>
+
+<main>
+  <header>
+    <h1>Panda Ball Finder</h1>
+    <p class="sub">Point the camera at the teal panda ball and the app circles it and tells you where it is.</p>
+  </header>
+
+  <div class="stage">
+    <canvas id="view" width="720" height="960"></canvas>
+    <div class="empty" id="empty"><b>Camera is off</b><span>Start the camera, or take a photo of the room.</span></div>
+  </div>
+
+  <div class="readout" aria-live="polite">
+    <div class="state" id="state">Waiting for an image</div>
+    <div class="meta" id="meta">No ball position yet.</div>
+  </div>
+
+  <div class="row">
+    <button class="primary" id="camBtn" type="button">Start camera</button>
+    <label class="btn" for="photo">Take or choose a photo</label>
+    <input id="photo" type="file" accept="image/*" capture="environment">
+    <button id="resetBtn" type="button">Reset colour</button>
+  </div>
+  <p class="hint"><span class="swatch"></span>Tap the ball in the picture to teach the app its colour if lighting changes. Reset colour goes back to the default teal.</p>
+  <p class="hint" id="note" hidden></p>
+</main>
+
+<script>
+(function(){
+"use strict";
+// ---------- detector (same algorithm as the Python reference in reference/detector.py) ----------
+var DEF_LO=95, DEF_HI=175, MIN_SAT=0.17, MIN_VAL=0.20, CELL=3;
+var st={lo:DEF_LO,hi:DEF_HI,last:null,miss:0};
+
+function colorMask(d,w,h){
+  var m=new Uint8Array(w*h), lo=st.lo, hi=st.hi, wrap=lo>hi;
+  for(var i=0,p=0;i<w*h;i++,p+=4){
+    var r=d[p],g=d[p+1],b=d[p+2];
+    var mx=r>g?(r>b?r:b):(g>b?g:b), mn=r<g?(r<b?r:b):(g<b?g:b), df=mx-mn;
+    if(mx<MIN_VAL*255||df<MIN_SAT*mx) continue;
+    var hh;
+    if(mx===r) hh=((g-b)/df)%6; else if(mx===g) hh=(b-r)/df+2; else hh=(r-g)/df+4;
+    hh*=60; if(hh<0) hh+=360;
+    if(wrap?(hh>=lo||hh<=hi):(hh>=lo&&hh<=hi)) m[i]=1;
+  }
+  return m;
+}
+function pool(m,w,h){
+  var gw=Math.floor(w/CELL), gh=Math.floor(h/CELL), g=new Uint8Array(gw*gh);
+  for(var y=0;y<gh*CELL;y++){var row=y*w, gy=(y/CELL|0)*gw;
+    for(var x=0;x<gw*CELL;x++) if(m[row+x]) g[gy+(x/CELL|0)]++;}
+  return {g:g,gw:gw,gh:gh};
+}
+function dilate(a,gw,gh){
+  var o=new Uint8Array(gw*gh);
+  for(var y=0;y<gh;y++)for(var x=0;x<gw;x++){
+    if(!a[y*gw+x]) continue;
+    for(var dy=-1;dy<=1;dy++){var ny=y+dy; if(ny<0||ny>=gh) continue;
+      for(var dx=-1;dx<=1;dx++){var nx=x+dx; if(nx>=0&&nx<gw) o[ny*gw+nx]=1;}}
+  }
+  return o;
+}
+function miss(){
+  st.miss++;
+  if(st.last&&st.miss<=3) return {found:true,cx:st.last[0],cy:st.last[1],r:st.last[2],conf:0.2};
+  st.last=null; return {found:false};
+}
+function detect(d,w,h){
+  var m=colorMask(d,w,h), P=pool(m,w,h), g=P.g, gw=P.gw, gh=P.gh;
+  var act=new Uint8Array(gw*gh), any=false, thr=Math.max(2,Math.floor(0.2*CELL*CELL));
+  for(var i=0;i<g.length;i++) if(g[i]>=thr){act[i]=1;any=true;}
+  if(!any) return miss();
+  var J=dilate(act,gw,gh), seen=new Uint8Array(gw*gh), best=null, last=st.last;
+  var q=new Int32Array(gw*gh);
+  for(var s=0;s<gw*gh;s++){
+    if(!J[s]||seen[s]) continue;
+    var qh=0,qt=0; q[qt++]=s; seen[s]=1;
+    var n=0,x0=1e9,x1=-1,y0=1e9,y1=-1;
+    while(qh<qt){
+      var c=q[qh++], cx=c%gw, cy=(c/gw)|0;
+      if(act[c]){n++; if(cx<x0)x0=cx; if(cx>x1)x1=cx; if(cy<y0)y0=cy; if(cy>y1)y1=cy;}
+      for(var dy=-1;dy<=1;dy++){var ny=cy+dy; if(ny<0||ny>=gh) continue;
+        for(var dx=-1;dx<=1;dx++){var nx=cx+dx; if(nx<0||nx>=gw) continue;
+          var ni=ny*gw+nx; if(J[ni]&&!seen[ni]){seen[ni]=1;q[qt++]=ni;}}}
+    }
+    if(n<3) continue;
+    x1++;y1++;
+    var bw=x1-x0,bh=y1-y0, asp=Math.min(bw,bh)/Math.max(bw,bh);
+    if(asp<0.55) continue;
+    if(Math.max(bw,bh)/gw>0.85) continue;
+    var fill=n/(bw*bh); if(fill<0.18) continue;
+    var score=Math.sqrt(n)*asp*asp*(0.5+Math.min(fill,0.8));
+    var bx=(x0+x1)/2/gw, by=(y0+y1)/2/gh, r=Math.max(bw,bh)/gw/2;
+    if(last){var dd=Math.hypot(bx-last[0],by-last[1]); score*=1+Math.max(0,0.6-dd*2);}
+    if(!best||score>best.score) best={score:score,cx:bx,cy:by,r:r,asp:asp,fill:fill,n:n};
+  }
+  if(!best) return miss();
+  if(best.n<6&&best.asp<0.7) return miss();
+  var cx=best.cx,cy=best.cy,r=best.r;
+  if(last&&st.miss<5){cx=0.6*cx+0.4*last[0];cy=0.6*cy+0.4*last[1];r=0.6*r+0.4*last[2];}
+  st.last=[cx,cy,r]; st.miss=0;
+  var conf=Math.max(0,Math.min(1,best.asp*(0.4+Math.min(best.fill,0.8))*Math.min(1,best.n/12)));
+  return {found:true,cx:cx,cy:cy,r:r,conf:conf};
+}
+function calibrate(d,w,h,x,y){
+  var cx=Math.round(x*w), cy=Math.round(y*h), rad=Math.max(4,Math.round(0.05*w)), hues=[];
+  for(var yy=Math.max(0,cy-rad);yy<=Math.min(h-1,cy+rad);yy++)
+    for(var xx=Math.max(0,cx-rad);xx<=Math.min(w-1,cx+rad);xx++){
+      var p=(yy*w+xx)*4,r=d[p],g=d[p+1],b=d[p+2];
+      var mx=Math.max(r,g,b),mn=Math.min(r,g,b),df=mx-mn;
+      if(mx<MIN_VAL*255||df<MIN_SAT*mx) continue;
+      var hh=mx===r?((g-b)/df)%6:(mx===g?(b-r)/df+2:(r-g)/df+4); hh*=60; if(hh<0)hh+=360; hues.push(hh);
+    }
+  if(hues.length<8) return false;
+  var bins=new Array(36).fill(0); hues.forEach(function(v){bins[Math.min(35,v/10|0)]++;});
+  var bi=0,bv=-1; for(var i=0;i<36;i++){var v=bins[(i+35)%36]+2*bins[i]+bins[(i+1)%36]; if(v>bv){bv=v;bi=i;}}
+  var peak=(bi+0.5)*10;
+  var dl=function(a,c){return ((a-c)+540)%360-180;};
+  var core=hues.filter(function(v){return Math.abs(dl(v,peak))<35;});
+  if(core.length<6) return false;
+  var offs=core.map(function(v){return dl(v,peak);}).sort(function(a,b){return a-b;});
+  var centre=peak+offs[offs.length>>1];
+  var dev=core.map(function(v){return Math.abs(dl(v,centre));}).sort(function(a,b){return a-b;});
+  var half=Math.min(45,Math.max(22,dev[Math.floor(dev.length*0.9)]+12));
+  st.lo=((centre-half)%360+360)%360; st.hi=((centre+half)%360+360)%360; st.last=null;
+  return true;
+}
+window.__ballDetector={detect:detect,calibrate:calibrate,reset:function(){st.lo=DEF_LO;st.hi=DEF_HI;st.last=null;st.miss=0;},state:st};
+
+// ---------- page ----------
+var $=function(id){return document.getElementById(id);};
+var view=$("view"), vctx=view.getContext("2d"), empty=$("empty");
+var ana=document.createElement("canvas"), actx=ana.getContext("2d",{willReadFrequently:true});
+var AW=480;
+var video=document.createElement("video"); video.playsInline=true; video.muted=true; video.setAttribute("playsinline","");
+var mode="none", stream=null, photo=null, running=false, lastT=0, lastRes=null, lastData=null;
+
+function words(res){
+  var h=res.cx<0.33?"left":res.cx>0.66?"right":"centre";
+  var v=res.cy<0.33?"top":res.cy>0.66?"bottom":"middle";
+  var pos=(h==="centre"&&v==="middle")?"Centre":(v==="middle"?h:(h==="centre"?v:v+" "+h));
+  return pos.charAt(0).toUpperCase()+pos.slice(1);
+}
+function dist(r){return r>0.22?"very close":r>0.1?"close":r>0.04?"a few steps away":"far away";}
+function setStatus(res){
+  var s=$("state"), m=$("meta");
+  if(res&&res.found){
+    s.textContent="Ball found: "+words(res); s.className="state on";
+    m.textContent="x "+Math.round(res.cx*100)+"%, y "+Math.round(res.cy*100)+"%  ·  "+dist(res.r)+"  ·  confidence "+Math.round(res.conf*100)+"%";
+  }else{
+    s.textContent="No ball in view"; s.className="state";
+    m.textContent="Move the camera slowly around the room.";
+  }
+}
+function sourceSize(){
+  if(mode==="camera") return [video.videoWidth,video.videoHeight];
+  if(mode==="photo"&&photo) return [photo.naturalWidth||photo.width,photo.naturalHeight||photo.height];
+  return null;
+}
+function frame(){
+  var sz=sourceSize(); if(!sz||!sz[0]) return;
+  var sw=sz[0], sh=sz[1];
+  var vw=view.clientWidth||360, vh=Math.round(vw*sh/sw);
+  var dpr=Math.min(2,window.devicePixelRatio||1);
+  if(view.width!==Math.round(vw*dpr)||view.height!==Math.round(vh*dpr)){view.width=Math.round(vw*dpr);view.height=Math.round(vh*dpr);}
+  view.parentNode.style.aspectRatio=sw+"/"+sh;
+  var src=mode==="camera"?video:photo;
+  vctx.drawImage(src,0,0,view.width,view.height);
+  var ah=Math.round(AW*sh/sw); if(ana.width!==AW||ana.height!==ah){ana.width=AW;ana.height=ah;}
+  actx.drawImage(src,0,0,AW,ah);
+  lastData=actx.getImageData(0,0,AW,ah);
+  lastRes=detect(lastData.data,AW,ah);
+  drawOverlay(lastRes); setStatus(lastRes);
+}
+function drawOverlay(res){
+  if(!res||!res.found) return;
+  var W=view.width,H=view.height, x=res.cx*W, y=res.cy*H, r=Math.max(res.r*W*1.08,10), u=W/360;
+  vctx.lineWidth=3*u; vctx.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue("--ring").trim()||"#ff3b5c";
+  vctx.beginPath(); vctx.arc(x,y,r,0,Math.PI*2); vctx.stroke();
+  vctx.lineWidth=1.5*u; vctx.beginPath();
+  vctx.moveTo(x-r-8*u,y); vctx.lineTo(x-r*0.4,y); vctx.moveTo(x+r*0.4,y); vctx.lineTo(x+r+8*u,y);
+  vctx.moveTo(x,y-r-8*u); vctx.lineTo(x,y-r*0.4); vctx.moveTo(x,y+r*0.4); vctx.lineTo(x,y+r+8*u); vctx.stroke();
+}
+function loop(t){
+  if(!running) return;
+  if(t-lastT>60){lastT=t; try{frame();}catch(e){}}
+  requestAnimationFrame(loop);
+}
+function note(msg){var n=$("note"); n.textContent=msg; n.hidden=!msg;}
+
+$("camBtn").addEventListener("click",function(){
+  if(mode==="camera"){stopCam();return;}
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    note("This page cannot open the camera here. Open it from an https address in your phone browser, or use Take or choose a photo."); return;}
+  navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false})
+  .then(function(s){
+    stream=s; video.srcObject=s; return video.play();
+  }).then(function(){
+    mode="camera"; empty.hidden=true; $("camBtn").textContent="Stop camera"; note("");
+    if(!running){running=true;requestAnimationFrame(loop);}
+  }).catch(function(e){
+    note("Camera unavailable ("+(e&&e.name||"error")+"). Allow camera access for this site, or use Take or choose a photo.");
+  });
+});
+function stopCam(){
+  if(stream) stream.getTracks().forEach(function(t){t.stop();});
+  stream=null; mode="none"; running=false; $("camBtn").textContent="Start camera";
+  empty.hidden=false; vctx.clearRect(0,0,view.width,view.height);
+  $("state").textContent="Waiting for an image"; $("state").className="state"; $("meta").textContent="No ball position yet.";
+}
+$("photo").addEventListener("change",function(ev){
+  var f=ev.target.files&&ev.target.files[0]; if(!f) return;
+  var img=new Image(), url=URL.createObjectURL(f);
+  img.onload=function(){
+    if(mode==="camera") stopCam();
+    photo=img; mode="photo"; empty.hidden=true; window.__ballDetector.reset(); note("");
+    try{frame();}catch(e){}
+    URL.revokeObjectURL(url);
+  };
+  img.onerror=function(){note("That file could not be read as an image.");};
+  img.src=url; ev.target.value="";
+});
+$("resetBtn").addEventListener("click",function(){
+  window.__ballDetector.reset(); note("Colour reset to default teal.");
+  if(mode==="photo") try{frame();}catch(e){}
+});
+view.addEventListener("click",function(ev){
+  if(!lastData) return;
+  var rc=view.getBoundingClientRect(), x=(ev.clientX-rc.left)/rc.width, y=(ev.clientY-rc.top)/rc.height;
+  var ok=calibrate(lastData.data,lastData.width,lastData.height,x,y);
+  note(ok?"Learned the colour you tapped.":"Tap a clearly coloured part of the ball.");
+  if(mode==="photo") try{frame();}catch(e){}
+});
+})();
+</script>
