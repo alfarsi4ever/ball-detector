@@ -57,7 +57,7 @@ input[type=file]{position:absolute;opacity:0;width:1px;height:1px;pointer-events
 
   <div class="row">
     <button class="primary" id="camBtn" type="button">Start camera</button>
-    <label class="btn" for="photo">Take or choose a photo</label>
+    <label class="btn" id="pickBtn" for="photo">Take or choose a photo</label>
     <input id="photo" type="file" accept="image/*" capture="environment">
     <button id="resetBtn" type="button">Reset colour</button>
   </div>
@@ -226,12 +226,17 @@ function loop(t){
   if(t-lastT>60){lastT=t; try{frame();}catch(e){}}
   requestAnimationFrame(loop);
 }
+function camError(msg){
+  var s=$("state"); s.textContent="Camera not available"; s.className="state";
+  $("meta").textContent=msg; $("meta").style.whiteSpace="normal";
+  var b=$("pickBtn"); if(b) b.classList.add("primary");
+}
 function note(msg){var n=$("note"); n.textContent=msg; n.hidden=!msg;}
 
 $("camBtn").addEventListener("click",function(){
   if(mode==="camera"){stopCam();return;}
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
-    note("This page cannot open the camera here. Open it from an https address in your phone browser, or use Take or choose a photo."); return;}
+    camError("This page cannot open the camera here. Open it from an https address in your phone browser, or use \"Take or choose a photo\" below."); return;}
   navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false})
   .then(function(s){
     stream=s; video.srcObject=s; return video.play();
@@ -239,7 +244,8 @@ $("camBtn").addEventListener("click",function(){
     mode="camera"; empty.hidden=true; $("camBtn").textContent="Stop camera"; note("");
     if(!running){running=true;requestAnimationFrame(loop);}
   }).catch(function(e){
-    note("Camera unavailable ("+(e&&e.name||"error")+"). Allow camera access for this site, or use Take or choose a photo.");
+    var sandboxed=window.self!==window.top;
+    camError((sandboxed?"This preview page blocks the camera. ":"The browser refused the camera ("+(e&&e.name||"error")+"). Allow camera access for this site. ")+"Use \"Take or choose a photo\" below, or open the app from its own https address.");
   });
 });
 function stopCam(){
